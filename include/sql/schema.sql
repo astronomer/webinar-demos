@@ -1,6 +1,13 @@
 -- Drop first (referencing tables before referenced ones) so this setup owns the
 -- schema even if an older AstroTrips demo left tables with a different column set.
-DROP TABLE IF EXISTS daily_planet_report;
+-- Cortex objects sit on top of the tables, so they go first. dags/00-setup.py
+-- recreates them from cortex_objects.sql after the fixtures are loaded.
+DROP CORTEX SEARCH SERVICE IF EXISTS customer_feedback_search;
+DROP SEMANTIC VIEW IF EXISTS route_revenue_sv;
+DROP TABLE IF EXISTS agent_briefings;
+DROP TABLE IF EXISTS route_revenue_monthly;
+DROP TABLE IF EXISTS customer_feedback;
+DROP TABLE IF EXISTS daily_planet_report; -- legacy table from older AstroTrips demos
 DROP TABLE IF EXISTS cancellations;
 DROP TABLE IF EXISTS payments;
 DROP TABLE IF EXISTS bookings;
@@ -49,8 +56,7 @@ CREATE TABLE IF NOT EXISTS payments (
   amount_usd  INTEGER NOT NULL
 );
 
--- New for the Common AI demo: cancellations drive the "why did Europa revenue drop"
--- investigation. reason_code stays categorical on purpose (honest SQL aggregation, no
+-- Cancellations drive the "why did Europa revenue drop" story. reason_code stays categorical on purpose (honest SQL aggregation, no
 -- free text for the model to parse).
 CREATE TABLE IF NOT EXISTS cancellations (
   cancellation_id   INTEGER AUTOINCREMENT PRIMARY KEY,
@@ -60,21 +66,46 @@ CREATE TABLE IF NOT EXISTS cancellations (
   refund_amount_usd INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS daily_planet_report (
-  report_date              DATE NOT NULL,
-  planet_name              VARCHAR NOT NULL,
 
-  total_passengers         BIGINT NOT NULL,
-  active_trips             BIGINT NOT NULL,
-  completed_trips          BIGINT NOT NULL,
-  cancelled_trips          BIGINT NOT NULL, -- new: trips cancelled on/before report_date
 
-  total_gross_fare_usd     BIGINT NOT NULL,
-  total_discounts_usd      BIGINT NOT NULL,
-  total_net_fare_usd       BIGINT NOT NULL,
-  total_paid_usd           BIGINT NOT NULL,
-  total_refunds_usd        BIGINT NOT NULL, -- new: refunds issued on/before report_date
+-- Unstructured data for the Cortex Search tool: what customers wrote to us.
+-- planet_name is denormalized on purpose so the search service is a plain
+-- single-table SELECT (cheap incremental refresh, filterable attribute).
+CREATE TABLE IF NOT EXISTS customer_feedback (
+  feedback_id   INTEGER PRIMARY KEY,
+  customer_id   INTEGER NOT NULL REFERENCES customers(customer_id),
+  planet_name   VARCHAR NOT NULL,
+  channel       VARCHAR NOT NULL, -- EMAIL, CHAT, SURVEY, PHONE
+  submitted_at  TIMESTAMP NOT NULL,
+  feedback_text VARCHAR NOT NULL
+);
 
-  -- realized revenue = total_paid_usd - total_refunds_usd
-  PRIMARY KEY (report_date, planet_name)
+-- Reporting table built by dags/01-cortex_revenue_briefing.py (build_report).
+-- Cash view per calendar month and planet. Grain: (report_month, planet_name).
+-- The Cortex Analyst semantic view (route_revenue_sv) sits on top of it.
+CREATE TABLE IF NOT EXISTS route_revenue_monthly (
+  report_month               DATE NOT NULL,     -- first day of the month
+  planet_name                VARCHAR,           -- nullable on purpose: the DQ checks own this rule
+  new_bookings               INTEGER NOT NULL,  -- bookings made in the month (by booked_at)
+  new_passengers             INTEGER NOT NULL,
+  booked_net_fare_usd        NUMBER(12,2) NOT NULL, -- gross fare minus promo discount, by booked_at
+  payments_usd               NUMBER(12,2) NOT NULL, -- cash in, by paid_at
+  cancellations              INTEGER NOT NULL,  -- by cancelled_at
+  launch_delay_cancellations INTEGER NOT NULL,
+  refunds_usd                NUMBER(12,2) NOT NULL, -- cash out, by cancelled_at
+  net_revenue_usd            NUMBER(12,2) NOT NULL, -- payments_usd - refunds_usd
+  loaded_at                  TIMESTAMP_NTZ NOT NULL
+);
+
+-- Agent output that a human approved. Written by publish_briefing, after the
+-- ApprovalOperator. Nothing reaches this table without a reviewer's sign-off.
+CREATE TABLE IF NOT EXISTS agent_briefings (
+  briefing_id    INTEGER AUTOINCREMENT PRIMARY KEY,
+  dag_run_id     VARCHAR NOT NULL,
+  question       VARCHAR NOT NULL,
+  answer         VARCHAR NOT NULL,
+  agent_sql      VARCHAR,          -- SQL Cortex Analyst generated and ran
+  approved_by    VARCHAR,
+  reviewer_note  VARCHAR,
+  approved_at    TIMESTAMP_TZ NOT NULL
 );

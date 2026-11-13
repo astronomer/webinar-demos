@@ -1,10 +1,9 @@
--- AstroTrips seed data for the Common AI demo (deterministic).
--- Generated and arithmetic-checked; see scratchpad/gen_fixtures.py.
+-- AstroTrips seed data (deterministic, arithmetic-checked).
 --
--- Story: Europa realized revenue climbs Jul-Nov 2025, then drops sharply at the
--- Dec-2025 / Jan-2026 snapshots as an early-2026 launch window slips and six
--- Europa trips are cancelled (LAUNCH_DELAY, full refund). This is the anomaly the
--- agent investigation demo (dags/02) is meant to uncover.
+-- Story: Europa realized revenue climbs Jul-Nov 2025, then turns negative in
+-- Dec 2025 / Jan 2026 as an early-2026 launch window slips and six
+-- Europa trips are cancelled (LAUNCH_DELAY, full refund). This is the story the
+-- Cortex Agent in dags/01 uncovers.
 
 INSERT INTO planets VALUES
 (1001, 'Moon',   0.80),
@@ -138,29 +137,25 @@ WITH fc (booked_at, cancelled_at, reason_code, refund_amount_usd) AS (
 SELECT b.booking_id, fc.cancelled_at, fc.reason_code, fc.refund_amount_usd
 FROM fc JOIN bookings b ON b.booked_at = fc.booked_at;
 
--- Daily planet reports (monthly snapshots).
--- Standing (non-cancelled) bookings drive passengers/fares/trip-state; every
--- in-scope booking contributes cash to total_paid_usd; refunds are tracked
--- separately. Realized revenue = total_paid_usd - total_refunds_usd.
-INSERT INTO daily_planet_report VALUES
-('2025-07-31', 'Moon',     4,  1,  1,  1,   16000,   1600,   14400,   26400,    6000),
-('2025-07-31', 'Mars',     1,  1,  0,  0,   30000,      0,   30000,   30000,       0),
-('2025-07-31', 'Europa',   1,  1,  0,  0,   60000,      0,   60000,   60000,       0),
-('2025-08-31', 'Moon',     9,  1,  3,  1,   36000,   4800,   31200,   43200,    6000),
-('2025-08-31', 'Mars',     4,  3,  0,  0,  120000,      0,  120000,  120000,       0),
-('2025-08-31', 'Europa',   3,  2,  0,  0,  180000,  24000,  156000,  156000,       0),
-('2025-09-30', 'Moon',    15,  2,  5,  1,   60000,   6000,   54000,   66000,    6000),
-('2025-09-30', 'Mars',     6,  4,  0,  0,  180000,      0,  180000,  180000,       0),
-('2025-09-30', 'Europa',   4,  3,  0,  0,  240000,  24000,  216000,  216000,       0),
-('2025-10-31', 'Moon',    20,  2,  7,  1,   80000,   7200,   72800,   84800,    6000),
-('2025-10-31', 'Mars',     7,  5,  0,  0,  210000,      0,  210000,  210000,       0),
-('2025-10-31', 'Europa',   7,  5,  0,  0,  420000,  48000,  372000,  372000,       0),
-('2025-11-30', 'Moon',    25,  1, 10,  1,  100000,   7200,   92800,  104800,    6000),
-('2025-11-30', 'Mars',     8,  5,  0,  1,  240000,  12000,  228000,  258000,   15000),
-('2025-11-30', 'Europa',  10,  7,  0,  0,  600000,  54000,  546000,  546000,       0),
-('2025-12-31', 'Moon',    32,  2, 12,  1,  128000,   8400,  119600,  131600,    6000),
-('2025-12-31', 'Mars',     9,  6,  0,  1,  270000,  12000,  258000,  288000,   15000),
-('2025-12-31', 'Europa',   4,  4,  0,  4,  240000,   6000,  234000,  606000,  372000),
-('2026-01-31', 'Moon',    38,  2, 15,  1,  152000,   8800,  143200,  155200,    6000),
-('2026-01-31', 'Mars',    12,  8,  0,  1,  360000,  18000,  342000,  372000,   15000),
-('2026-01-31', 'Europa',   3,  3,  0,  6,  180000,      0,  180000,  666000,  486000);
+
+-- Customer feedback (unstructured, for the Cortex Search tool).
+-- Consistent with the planted story: the six LAUNCH_DELAY customers (Kai, Diego,
+-- Liam, Freya, Isla, Noah) write in after their Europa trips are cancelled. The
+-- recurring theme is how they learned about it, not the refund itself, which
+-- arrived quickly. Diego rebooked (his May 2026 Europa booking above). Moon and
+-- Mars feedback is ordinary, so Europa communication stands out as the signal.
+INSERT INTO customer_feedback VALUES
+(1, 1001, 'Moon',   'SURVEY', '2025-07-26 18:00:00', 'Lunar trip was smooth from boarding to landing. The low-gravity walk was the highlight. Would book again.'),
+(2, 1003, 'Moon',   'SURVEY', '2025-08-16 09:30:00', 'Great crew, but the freeze-dried meals on the return leg were disappointing. Please add more vegetarian options.'),
+(3, 1005, 'Mars',   'EMAIL',  '2025-11-03 14:10:00', 'Booked months ahead for Mars and the pre-flight medical prep was well organised. Excited for departure.'),
+(4, 1008, 'Mars',   'PHONE',  '2025-11-04 10:00:00', 'Had to cancel my Mars trip for medical reasons. The agent was kind and the partial refund was explained clearly.'),
+(5, 1008, 'Europa', 'EMAIL',  '2025-12-22 08:15:00', 'My Europa departure was cancelled and I only found out because a refund showed up in my account. Nobody called or emailed first. The money came back fast, but I had already arranged a year of leave.'),
+(6, 1010, 'Europa', 'CHAT',   '2025-12-22 19:40:00', 'Saw a refund for my Europa trip with no explanation. Is the launch delayed or cancelled for good? I want to rebook on the next window, not lose my spot.'),
+(7, 1004, 'Europa', 'EMAIL',  '2025-12-23 11:05:00', 'Two seats to Europa refunded without warning. A short message explaining the launch delay would have made all the difference. Please tell me when the next window opens.'),
+(8, 1009, 'Europa', 'SURVEY', '2025-12-28 16:20:00', 'Refund received quickly, I will give you that. But learning about a launch delay from my bank statement is not acceptable for a trip of this price.'),
+(9, 1001, 'Europa', 'CHAT',   '2026-01-03 13:00:00', 'I am booked for Europa in February and keep hearing about cancellations. Is my launch still on schedule? Nobody has confirmed anything.'),
+(10, 1007, 'Europa', 'EMAIL', '2026-01-07 09:45:00', 'Second time I hear about a problem only after the fact. My January Europa trip is refunded and I still do not know why. Considering other providers.'),
+(11, 1002, 'Europa', 'PHONE', '2026-01-08 15:30:00', 'Called about my cancelled Europa booking. The agent was helpful and offered to rebook, but this should have been offered before cancelling, not after I called.'),
+(12, 1010, 'Europa', 'EMAIL', '2026-01-14 16:30:00', 'Rebooked Europa for May after the delay. Please keep me updated proactively this time.'),
+(13, 1006, 'Mars',   'SURVEY', '2026-01-10 12:00:00', 'Mars booking process was easy and the payment confirmation arrived instantly.'),
+(14, 1009, 'Moon',   'SURVEY', '2026-01-26 20:15:00', 'Short Moon trip as a consolation after the Europa delay. Lovely experience, crew went out of their way.');

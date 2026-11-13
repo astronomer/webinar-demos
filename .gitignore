@@ -1,8 +1,4 @@
 airflow-settings.yaml
 .env
-.env.traces.generated
 .DS_Store
 __pycache__/
-
-include/connections.yaml
-include/durable_cache/

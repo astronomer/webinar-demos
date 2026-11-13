@@ -1,129 +1,56 @@
-# AstroTrips: Airflow for Production-ready AI
+# AstroTrips: Orchestrating data & AI pipelines with Airflow and Snowflake
 
-Demo for the Astronomer webinar **"Airflow for Production-ready AI"**, showing the Apache Airflow® **Common AI provider** (`apache-airflow-providers-common-ai`).
+Demo for the Astronomer x Snowflake webinar **"Orchestrating data & AI pipelines with Airflow and Snowflake"** (December 3, 2026).
 
-Everyone has access to the same models. The differentiation is the orchestration layer: retries, observability, human oversight, and giving agents real, governed capabilities. This demo shows the same warehouse question answered **two ways**, so you can see when to keep a human in control and when to hand an agent the keys.
+## Project layout
 
-## The scenario
+| Path | What |
+|---|---|
+| `dags/00-setup.py` | Tables, seed data, semantic view, search service, Cortex Agent |
+| `dags/01-cortex_revenue_briefing.py` | The demo pipeline |
+| `include/cortex_agent.py` | Agent definition (tools, instructions, budget) |
+| `include/cortex_response.py` | Parses the agent response, fails on unusable answers |
+| `include/sql/` | Schema, fixtures, Cortex objects, report transform |
 
-**AstroTrips** is a fictional interplanetary travel agency (trips to the Moon, Mars, and Europa). The Snowflake warehouse holds bookings, payments, promo codes, cancellations, and a per-planet daily revenue report. A story is planted in the data: an early-2026 **Europa launch window slips**, six Europa trips are cancelled (`LAUNCH_DELAY`, fully refunded), and Europa's realized revenue collapses from **$546k → $180k** while Moon and Mars stay steady. That is the mystery the agent demo uncovers.
+Copy `.env.dist` to `.env` and fill in the Snowflake connection. That is the only connection the demo needs.
 
-## What's in here
-
-| Dag | What it shows |
-|-----|---------------|
-| `dags/00-setup.py` | Deterministic Snowflake schema + seed data (run this first). |
-| `dags/01-ask_astrotrips.py` | **Governed NL analytics gateway**: the model proposes, a human approves, Airflow executes. |
-| `dags/02-agent_investigation.py` | **Autonomous agent**: a durable agent with a read-only SQL toolset investigates on its own. |
-| `dags/03-retry_policy_demo.py` | **LLM-powered retries**: errors classified as retryable recover; unrecoverable ones fail fast. |
-| `plugins/token_console/` | **Token Console**: a plugin that visualizes LLM token usage and cost. |
-| `plugins/schema_console/` | **Schema**: a plugin rendering an ER diagram of the warehouse tables. |
-
-### 1. Ask AstroTrips
-
-Trigger it with a natural-language `question` param. The pipeline:
+## The pipeline: `cortex_revenue_briefing`
 
 ```
-understand_question   @task.llm      -> a structured QuerySpec (and: is this answerable?)
+build_report        SQLExecuteQueryOperator        raw tables -> route_revenue_monthly
       |
-    gate              @task.branch   -> cheap exit if not answerable (no SQL, no cost)
+check_columns       SQLColumnCheckOperator   \
+check_table         SQLTableCheckOperator     >   quality gate, agent only runs on data that passed
+check_reconciles    SQLCheckOperator         /
       |
-generate_sql          @task.llm_sql  -> writes SQL; a human approves or edits it (HITL)
+ask_agent           SnowflakeCortexAgentOperator  Cortex Analyst + Cortex Search
       |
-run_sql               SQLExecuteQueryOperator   -> deterministic execution on Snowflake
+review_answer       @task                         fails loudly on empty answer, tool error, warning
       |
-compose_answer        @task.llm      -> a plain-language Answer, grounded in the rows
+approve_briefing    ApprovalOperator              a person approves or rejects
+      |
+publish_briefing    @task                         only approved output reaches agent_briefings
 ```
 
-Hardened with an `LLMRetryPolicy` and `UsageLimits`. Try an answerable question ("How did net revenue break down by planet in 2025, and which planet performed best?") and an unanswerable one ("What is our average customer satisfaction score?") to see the cheap exit.
+### Snowflake objects (created by `setup`)
 
-### 2. Agent investigation
+| Object | What |
+|---|---|
+| `route_revenue_monthly` | Reporting table. One row per month and planet: bookings, passengers, payments, cancellations, launch delay cancellations, refunds, net revenue. Rebuilt in one transaction by `build_report`. |
+| `customer_feedback` | 14 free text messages (email, chat, phone, survey). The unstructured side. |
+| `route_revenue_sv` | Semantic view over the report, for Cortex Analyst. |
+| `customer_feedback_search` | Cortex Search service over the feedback. |
+| `ASTROTRIPS_REVENUE_ANALYST` | The Cortex Agent, defined in `include/cortex_agent.py` and created with `SnowflakeCortexAgentCreateOperator`. Tools: `RevenueAnalyst` and `FeedbackSearch`. Model `auto`. Instructions forbid the model from calculating numbers itself. |
+| `agent_briefings` | Approved answers only. |
 
-A single `@task.agent` gets a read-only, table-allow-listed `SQLToolset` over the same warehouse and investigates *"why did Europa revenue fall at the start of 2026?"* on its own: listing tables, inspecting schemas, running its own queries, and returning a structured `Finding`. `durable=True` means a retry resumes from cached model/tool steps instead of re-paying for them. This is the opposite trust model to demo 1: same question, agent decides.
+### Demo flow
 
-### 3. Retry policy
+`make start` brings Airflow up at http://localhost:8080 (admin/admin), `make stop` shuts it down, `make restart` after changing `requirements.txt` or `.env`.
 
-Three tasks raise representative errors. `LLMRetryPolicy` asks an LLM to classify each one: an expired API key (auth) and a bad column type (data) **fail fast** (don't burn paid retries), while a rate-limit is classified retryable, backs off, and **recovers on the third attempt**.
+1. **Setup.** Trigger `setup` (about 35 seconds). It recreates tables, fixtures, the semantic view, the search service and the agent. Optional: open Snowsight, AI, Agent Studio, `ASTROTRIPS_REVENUE_ANALYST`, Configuration, Tools to show the agent Airflow just created.
+2. **Happy path.** Trigger `cortex_revenue_briefing` with the default question:
+   > *Europa net revenue dropped sharply at the end of 2025. Quantify the drop month by month and explain what drove it, using both the revenue data and what customers told us.*
 
-## Run it locally
-
-**Prerequisites:** [Astro CLI](https://www.astronomer.io/docs/astro/cli/overview), Docker, a Snowflake account, and an OpenAI API key.
-
-1. **Configure connections.** Copy `.env.dist` to `.env` and fill in:
-   - `AIRFLOW_CONN_SNOWFLAKE_ASTROTRIPS`: Snowflake (key-pair auth).
-   - `AIRFLOW_CONN_PYDANTICAI_DEFAULT`: your OpenAI API key (model `openai:gpt-5-mini`).
-   - `AIRFLOW__COMMON_AI__DURABLE_CACHE_PATH` and `TOKEN_CONSOLE_*` are pre-filled for local use.
-2. **Start Airflow:** `astro dev start`
-3. **Seed the warehouse:** trigger the `setup` Dag once.
-4. **Run the demos:** trigger `ask_astrotrips` (approve the SQL when it pauses), then `agent_investigation`, then `retry_policy_demo`.
-5. **Watch the cost:** open the **Token** page in the left nav.
-
-## Optional: OpenTelemetry traces
-
-The Common AI provider can emit GenAI spans (agent run, model calls, tool calls, token
-counts) through Airflow's existing OTel exporter. It is **config only**: no code changes,
-no new dependencies, and `requirements.txt` is untouched, so the version freeze holds.
-`make` wraps the whole thing.
-
-```bash
-make otel-tui      # terminal 1: OTLP viewer, shows the raw gen_ai.* attributes
-make start-traces  # terminal 2: Airflow, shipping spans to it
-# trigger agent_investigation, watch the spans arrive
-astro dev restart  # back to the plain demo path, tracing off
-```
-
-Tracing lives entirely in the `--env` file that `make start-traces` passes to the CLI: it
-merges `.env.traces` (flags, committed, no secrets) over `.env` (secrets, git-ignored) into
-a throwaway `.env.traces.generated`. `.env` is never modified, and any plain `astro dev`
-command uses it, so ordinary usage is unaffected. `make clean` removes the copy.
-
-What you get: the provider reuses the `TracerProvider` that core tracing installs in the
-task-runner process, so GenAI spans nest under the `worker.<task_id>` span and inherit
-`airflow.dag_id`, `run_id` and `try_number`. Token usage lands on the spans as
-`gen_ai.aggregated_usage.*` (agent run) and `gen_ai.usage.*` (per model call).
-
-Three things worth knowing:
-
-- `.env.traces` sets `AIRFLOW__COMMON_AI__CAPTURE_CONTENT=True`, which is what makes the
-  trace readable. It exports prompt and completion text unredacted; Airflow secret masking
-  does not apply to span attributes. Fine for this fictional warehouse, not for real data.
-- `agent_investigation` produces the good waterfall. `ask_astrotrips` splits into separate
-  traces at the approval pause, because the task process exits and flushes there.
-- `make start-traces` restarts, which runs a build. With `requirements.txt` unchanged that
-  is a layer-cache hit, so the pinned versions are untouched.
-
-## Demo flow
-
-**1. Seed the warehouse.** Trigger `setup` once. Mention the planted story: Europa revenue climbs through late 2025, then collapses at the new year.
-
-**2. Ask AstroTrips, the answerable question.** Trigger `ask_astrotrips` with:
-
-> *How did net revenue break down by planet in 2025, and which planet performed best?*
-
-Walk the tasks: `understand_question` produces a structured `QuerySpec`; the branch decides it is answerable; `generate_sql` **pauses for approval**, show the generated SQL, optionally edit it, then approve; `run_sql` executes on Snowflake; `compose_answer` returns the answer. Expected result: **Mars had the highest net revenue (~$273k)**, and Europa's gross is huge but its net collapses to ~$120k after refunds, a teaser for demo 4.
-
-Other answerable questions to try:
-
-> *How much did we refund by planet and reason in 2025?*
-
-Surfaces the story directly: **Europa `LAUNCH_DELAY` $486,000**, Mars `MEDICAL` $15,000, Moon `CUSTOMER_REQUEST` $6,000. A clean lead-in to the agent demo.
-
-> *Compare passengers and net revenue for Mars vs Europa by month in 2025.*
-
-Returns a month-by-month table plus year totals: **Mars; 10 passengers, $273k net; Europa; 11 passengers, $120k net.** Europa's cancelled months net to $0 (the launch-delay refunds showing through). Note: the seed data spans Jul 2025–Jan 2026, so Jan–Jun read as empty.
-
-> *Which promo code was used most, and how much discount did it give away?*
-
-**ASTRO10 was used most (7 bookings, ~$11,600 in discounts)**, but **ASTRO20 (5 bookings) gave away far more (~$69,200)** because it lands on pricier Mars/Europa trips; a nice "most-used isn't most-expensive" insight.
-
-**3. Ask AstroTrips, the unanswerable question.** Trigger it again with:
-
-> *What is our average customer satisfaction score?*
-
-The intake step marks it `is_answerable = false` and the branch takes the **fast exit**.
-
-**4. Agent investigation.** Trigger `agent_investigation`. The agent explores the warehouse on its own and returns a `Finding` naming the Europa `LAUNCH_DELAY` cancellations as the driver.
-
-**5. Retry policy.** Trigger `retry_policy_demo`. Auth and data errors fail fast; the rate-limit task is classified retryable, backs off, and **recovers green on the third attempt**.
-
-**6. Token console.** Open the **Token** nav item. Show per-task input/output tokens and cost (priced via genai-prices), the answerable run vs the near-zero unanswerable run, and the autonomous agent's spend visibly dwarfing the constrained gateway, the cost of autonomy.
+   The checks pass, the agent runs for about 35 to 45 seconds, then `approve_briefing` waits in `awaiting_input`. Open it, **Required Action**. Expected answer: Europa net revenue goes from **$174,000 (Nov 2025) to -$312,000 (Dec) and -$54,000 (Jan 2026)**. Refunds of **$372,000 and $114,000** for **4 and 2 launch delay cancellations**, while payments stay at $60,000 a month. From the feedback: customers found out from the refund, not from AstroTrips. Recommendation: tell customers before refunding and offer rebooking. Add a reviewer note, approve, then show the row in `agent_briefings`.
+3. **Bad data never reaches the agent.** Trigger again with `simulate_bad_load = true`. A row with no planet and a negative payment slips into the report. All three checks fail on the first try (`retry_on_failure=False`, no retries burned), the logs name the failed checks with actual values (`planet_name null_check: 1`, `payments_usd min: -25000`, `payments_reconcile: False`), and the agent is `upstream_failed`. The next normal run rebuilds the table cleanly.
+4. **Reject.** Run once more, with any question (e.g. *Compare net revenue for Moon, Mars and Europa. Which planet is healthiest, and is there feedback that worries you?*) and choose **Reject**. `publish_briefing` is skipped, nothing is stored.
