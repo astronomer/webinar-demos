@@ -7,11 +7,15 @@ are no extra credentials. Runs in the API server process.
 - Briefings (left nav)    every approved briefing, newest first
 - Dag run tab "Briefing"  the briefing a cortex_revenue_briefing run published
 
+On Astro the API server does not receive Environment Manager connections (tasks do), so
+the deployment also needs AIRFLOW_CONN_SNOWFLAKE_ASTROTRIPS as a secret environment variable.
+
 Every route requires an Airflow login (the UI session cookie or a bearer token).
 "Clear all" (DELETE /api/briefings) also requires edit rights on cortex_revenue_briefing.
 """
 
 import asyncio
+import base64
 import time
 from pathlib import Path
 from typing import Any
@@ -26,6 +30,18 @@ BASE_DIR = Path(__file__).parent
 SNOWFLAKE_CONN_ID = "snowflake_astrotrips"
 BRIEFING_DAG_ID = "cortex_revenue_briefing"
 CACHE_SECONDS = 30  # each Snowflake query wakes the warehouse; don't do it on every click
+
+
+def _data_uri(name: str) -> str:
+    """Nav icons go straight into <img src> without the deployment's base path. On Astro,
+    Airflow lives under /<deployment-id>/, so an absolute /briefings/... icon 404s there.
+    A data URI has no path at all."""
+    svg = (BASE_DIR / "static" / name).read_bytes()
+    return "data:image/svg+xml;base64," + base64.b64encode(svg).decode()
+
+
+ICON = _data_uri("icon.svg")
+ICON_DARK = _data_uri("icon-dark.svg")
 
 _COLUMNS = [
     "briefing_id", "dag_run_id", "question", "answer", "agent_sql",
@@ -61,7 +77,14 @@ async def list_briefings(refresh: bool = False) -> dict[str, Any]:
             try:
                 _cache["rows"] = await asyncio.to_thread(_fetch_briefings)
             except Exception as e:
-                raise HTTPException(status_code=502, detail=f"Snowflake query failed: {e}")
+                detail = f"Snowflake query failed: {e}"
+                if "isn't defined" in str(e):
+                    detail += (
+                        f". This page runs in the API server, which on Astro does not receive "
+                        f"Environment Manager connections. Add a secret deployment environment "
+                        f"variable AIRFLOW_CONN_{SNOWFLAKE_CONN_ID.upper()} with the connection JSON."
+                    )
+                raise HTTPException(status_code=502, detail=detail)
             _cache["at"] = time.monotonic()
     return {"briefings": _cache["rows"], "age_seconds": round(time.monotonic() - _cache["at"])}
 
@@ -107,16 +130,16 @@ class BriefingsPlugin(AirflowPlugin):
             "destination": "nav",
             "nav_top_level": True,  # own entry in the left nav, not under Browse
             "url_route": "briefings",
-            "icon": "/briefings/static/icon.svg",
-            "icon_dark_mode": "/briefings/static/icon-dark.svg",
+            "icon": ICON,
+            "icon_dark_mode": ICON_DARK,
         },
         {
             "name": "Briefing",
             "href": "briefings/ui?run_id={RUN_ID}",
             "destination": "dag_run",
             "url_route": "briefing-run",
-            "icon": "/briefings/static/icon.svg",
-            "icon_dark_mode": "/briefings/static/icon-dark.svg",
+            "icon": ICON,
+            "icon_dark_mode": ICON_DARK,
             "applies_to": {"dag_id": [BRIEFING_DAG_ID]},
         },
     ]

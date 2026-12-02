@@ -66,3 +66,5 @@ publish_briefing    SQLInsertRowsOperator         only approved output reaches a
 It is a FastAPI app inside the API server that reads `agent_briefings` with `SnowflakeHook` and the same `snowflake_astrotrips` connection as the Dags, so there are no extra credentials. Results are cached for 30 seconds because every query wakes the warehouse; **Refresh** skips the cache. **Clear all** deletes every row in `agent_briefings` after an inline confirmation. Use it before a demo, or when briefings point to Dag runs that no longer exist (another environment, or a reset metadata database). Routes require an Airflow login. Locally that is invisible because the simple auth manager runs with all admins.
 
 Python changes need `make restart`. HTML and icon changes show up on reload.
+
+**On Astro**, the plugin needs the connection as a secret deployment environment variable, `AIRFLOW_CONN_SNOWFLAKE_ASTROTRIPS` (same JSON as in `.env`). An Environment Manager connection is enough for the Dags, but the API server, where plugins run, does not receive Environment Manager connections. Without the variable the page shows "The conn_id `snowflake_astrotrips` isn't defined".
