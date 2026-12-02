@@ -113,7 +113,7 @@ does NOT create the dependency: `chain(summary, approve_briefing, publish_briefi
 - **Astro gotchas (hit 2026-12-01 on deployment `2026-12-03-webinar-snowflake-ai`):**
   - The Astro connection is a workspace Environment Manager connection linked to the deployment.
     Tasks get it via the runtime's managed secrets backend; the API server does NOT
-    (`conn_id isn't defined`). Fix: secret deployment env var `AIRFLOW_CONN_SNOWFLAKE_ASTROTRIPS`.
+    (`conn_id isn't defined`). Fix: secret deployment env var `AIRFLOW_CONN_SNOWFLAKE_ASTROTRIPS` (set and verified working).
   - Nav icons are used verbatim as `<img src>` without the base path, and Astro serves Airflow under
     `/<short-deployment-id>/`, so `/briefings/static/icon.svg` 404s there. Icons are data URIs.
 - Markdown via marked + DOMPurify from cdnjs, plain text fallback offline.
