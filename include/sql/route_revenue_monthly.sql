@@ -2,9 +2,6 @@
 -- AstroTrips tables. Rebuilt in full each run inside one transaction, so a
 -- failed load never leaves a half-written table behind. The table itself is
 -- never dropped, because the Cortex Analyst semantic view sits on top of it.
---
--- Honesty rule: every number the agent reports is computed here or by
--- Cortex Analyst SQL, never by the model.
 
 BEGIN;
 

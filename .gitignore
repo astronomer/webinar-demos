@@ -2,3 +2,4 @@ airflow-settings.yaml
 .env
 .DS_Store
 __pycache__/
+airflow.cfg

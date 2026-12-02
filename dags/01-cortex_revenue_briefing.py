@@ -15,7 +15,7 @@ One Airflow pipeline around a Snowflake Cortex Agent:
           |                                           empty answer, tool errors or warnings
     approve_briefing    ApprovalOperator              a person signs off, or rejects
           |
-    publish_briefing    @task                         only approved output reaches
+    publish_briefing    SQLInsertRowsOperator         only approved output reaches
                                                       agent_briefings
 
 Prerequisite: run `setup` once. It creates the tables, the semantic view, the
@@ -35,9 +35,9 @@ from airflow.providers.common.sql.operators.sql import (
     SQLCheckOperator,
     SQLColumnCheckOperator,
     SQLExecuteQueryOperator,
+    SQLInsertRowsOperator,
     SQLTableCheckOperator,
 )
-from airflow.providers.snowflake.hooks.snowflake import SnowflakeHook
 from airflow.providers.snowflake.operators.cortex_agent import SnowflakeCortexAgentOperator
 from airflow.providers.standard.operators.hitl import ApprovalOperator
 from airflow.sdk import Param, chain, dag, task
@@ -52,6 +52,29 @@ _DEFAULT_QUESTION = (
     "month and explain what drove it, using both the revenue data and what customers "
     "told us."
 )
+
+_BRIEFING_COLUMNS = [
+    "dag_run_id", "question", "answer", "agent_sql", "approved_by", "reviewer_note", "approved_at",
+]
+
+
+def _briefing_row(approval: dict[str, Any], **context) -> list[tuple]:
+    """Build the agent_briefings row from the approval response and the agent summary."""
+    summary = context["ti"].xcom_pull(task_ids="review_answer")
+    params_input = approval.get("params_input") or {}
+    user = approval.get("responded_by_user") or {}
+    return [
+        (
+            context["run_id"],
+            context["params"]["question"],
+            summary["answer"],
+            "\n;\n".join(summary["sql"]) or None,
+            user.get("name") or user.get("id"),
+            params_input.get("reviewer_note") or None,
+            str(approval.get("responded_at")),
+        )
+    ]
+
 
 # Rendered in the Required Action panel. Markdown is supported there.
 _REVIEW_BODY = """
@@ -199,41 +222,29 @@ def cortex_revenue_briefing():
             "reviewer_note": Param(
                 "",
                 type="string",
-                description="Optional note stored with the briefing, e.g. a correction or context.",
+                description="Note stored with the briefing, e.g. a correction or context.",
             ),
         },
         response_timeout=timedelta(hours=24),
         retries=0,
     )
 
-    # 6. Downstream: only approved output is persisted.
-    @task
-    def publish_briefing(summary: dict[str, Any], approval: dict[str, Any], **context) -> None:
-        params_input = approval.get("params_input") or {}
-        user = approval.get("responded_by_user") or {}
-        SnowflakeHook(snowflake_conn_id=SNOWFLAKE_CONN_ID).run(
-            """
-            INSERT INTO agent_briefings
-              (dag_run_id, question, answer, agent_sql, approved_by, reviewer_note, approved_at)
-            VALUES (%(run_id)s, %(question)s, %(answer)s, %(sql)s, %(by)s, %(note)s, %(at)s)
-            """,
-            parameters={
-                "run_id": context["run_id"],
-                "question": context["params"]["question"],
-                "answer": summary["answer"],
-                "sql": "\n;\n".join(summary["sql"]) or None,
-                "by": user.get("name") or user.get("id"),
-                "note": params_input.get("reviewer_note") or None,
-                "at": str(approval.get("responded_at")),
-            },
-        )
-        print(f"Briefing approved by {user.get('name')} and stored in agent_briefings.")
+    # 6. Downstream: only approved output is persisted. `rows` takes the approval
+    #    XCom; the processor turns it, plus the agent summary, into one table row.
+    publish_briefing = SQLInsertRowsOperator(
+        task_id="publish_briefing",
+        conn_id=SNOWFLAKE_CONN_ID,
+        table_name="agent_briefings",
+        columns=_BRIEFING_COLUMNS,
+        rows=approve_briefing.output,
+        rows_processor=_briefing_row,
+    )
 
     summary = review_answer(ask_agent.output)
 
     chain(build_report, [check_columns, check_table, check_reconciles], ask_agent)
-    chain(summary, approve_briefing)
-    publish_briefing(summary, approve_briefing.output)
+    # rows is not a template field, so the XComArg does not add the dependency itself.
+    chain(summary, approve_briefing, publish_briefing)
 
 
 cortex_revenue_briefing()
